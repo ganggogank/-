@@ -1,0 +1,868 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>어디아파 — 증상으로 찾는 병원 · 약국</title>
+
+<!-- Fonts: Pretendard(본문/UI), Gowun Batang(처방전 슬립 타이틀), JetBrains Mono(거리·평점 데이터) -->
+<link rel="stylesheet" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.css" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+
+<!-- Tailwind CSS (CDN / Play CDN) -->
+<script src="https://cdn.tailwindcss.com"></script>
+
+<!-- Firebase SDK -->
+<!-- ============================================================
+  Firebase 설정
+  1) https://console.firebase.google.com 에서 새 프로젝트 생성
+  2) 프로젝트 > Realtime Database > 데이터베이스 만들기 > 테스트 모드로 시작
+  3) 프로젝트 설정 > 내 앱 > 웹 앱 추가 후 아래 값들을 교체하세요
+  ============================================================ -->
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-database-compat.js"></script>
+<script>
+  const FIREBASE_CONFIG = {
+    apiKey: "AIzaSyCoO8Fk0TsRuoy3wPbymPFvEAFYlw0c8yo",
+    authDomain: "are-you-okay-39655.firebaseapp.com",
+    databaseURL: "https://are-you-okay-39655-default-rtdb.firebaseio.com",
+    projectId: "are-you-okay-39655",
+    storageBucket: "are-you-okay-39655.firebasestorage.app",
+    messagingSenderId: "211705550942",
+    appId: "1:211705550942:web:59165bcbbedf9020affccf"
+  };
+  let firebaseDb = null;
+  try {
+    firebase.initializeApp(FIREBASE_CONFIG);
+    firebaseDb = firebase.database();
+  } catch(e) {
+    console.warn('Firebase 설정이 필요해요:', e.message);
+  }
+</script>
+<script>
+  tailwind.config = {
+    theme: {
+      extend: {
+        colors: {
+          paper: '#F2F4EF',
+          ink: '#1F2A24',
+          line: '#D9D8CC',
+          tag: '#E9E6DA',
+          pharmacy: { DEFAULT: '#2F6F4E', light: '#E4EFE7' },
+          hospital: { DEFAULT: '#D9512F', light: '#FBE7E0' },
+        },
+        fontFamily: {
+          sans: ['Pretendard', 'Noto Sans KR', 'sans-serif'],
+          display: ['Gowun Batang', 'serif'],
+          mono: ['JetBrains Mono', 'monospace'],
+        },
+      },
+    },
+  };
+</script>
+
+<style>
+  body { background: #F2F4EF; color: #1F2A24; }
+
+  /* 내 위치 마커: 약국/병원 네온 간판을 떠올리게 하는 은은한 펄스 */
+  .me-dot {
+    width: 14px; height: 14px; border-radius: 50%;
+    background: #2F6F4E; border: 3px solid #F2F4EF;
+    box-shadow: 0 0 0 0 rgba(47,111,78,0.55);
+    animation: me-pulse 2.2s ease-out infinite;
+  }
+  @keyframes me-pulse {
+    0%   { box-shadow: 0 0 0 0 rgba(47,111,78,0.55); }
+    70%  { box-shadow: 0 0 0 14px rgba(47,111,78,0); }
+    100% { box-shadow: 0 0 0 0 rgba(47,111,78,0); }
+  }
+
+  /* 처방전 슬립 카드: 위쪽은 톱니(찢긴 종이) 모양 */
+  .slip {
+    position: relative;
+    background: #FFFFFF;
+    border: 1px solid #D9D8CC;
+    border-radius: 4px;
+  }
+  .slip::before {
+    content: "";
+    position: absolute; top: -1px; left: 0; right: 0; height: 10px;
+    background-image: linear-gradient(135deg, #F2F4EF 50%, transparent 50%),
+                       linear-gradient(45deg, #F2F4EF 50%, transparent 50%);
+    background-size: 14px 14px;
+    background-position: top left;
+  }
+  .slip-stamp {
+    transform: rotate(-9deg);
+    border: 2.5px solid currentColor;
+    border-radius: 9999px;
+  }
+
+  .seg-btn { transition: background-color .15s, color .15s; }
+  .pill-btn { transition: background-color .15s, color .15s, border-color .15s; }
+
+  #place-list::-webkit-scrollbar, #sidebar-scroll::-webkit-scrollbar { width: 6px; }
+  #place-list::-webkit-scrollbar-thumb, #sidebar-scroll::-webkit-scrollbar-thumb { background: #D9D8CC; border-radius: 4px; }
+
+  .card-active { border-color: #2F6F4E !important; background: #E4EFE7 !important; }
+</style>
+</head>
+
+<body class="font-sans">
+
+  <!-- ===================== 헤더 + 증상 검색 (서비스의 핵심 동작) ===================== -->
+  <header class="border-b border-line bg-paper sticky top-0 z-30">
+    <div class="max-w-6xl mx-auto px-4 sm:px-6 py-4">
+      <div class="flex items-baseline gap-2">
+        <h1 class="font-display text-2xl text-ink">어디아파</h1>
+        <span class="text-xs text-ink/50 font-mono">v0.1 prototype</span>
+      </div>
+      <p class="text-sm text-ink/60 mt-0.5">증상을 말하면, 갈 곳을 알려드려요.</p>
+
+      <form id="symptom-form" class="mt-4 flex flex-col sm:flex-row gap-2">
+        <input
+          id="symptom-input"
+          type="text"
+          placeholder="예: 머리가 띵하고 어지러워요 / 이가 시려요 / 배가 살살 아파요"
+          class="flex-1 rounded-full border border-line bg-white px-5 py-3 text-sm placeholder:text-ink/40 outline-none focus:border-pharmacy focus:ring-2 focus:ring-pharmacy/20"
+        />
+        <button
+          type="submit"
+          class="rounded-full bg-ink text-paper px-6 py-3 text-sm font-medium hover:bg-pharmacy transition-colors"
+        >진료과 찾기</button>
+      </form>
+
+      <!-- 추천 결과: 처방전 슬립 형태. 기본은 숨김 -->
+      <div id="recommendation" class="hidden mt-4"></div>
+    </div>
+  </header>
+
+  <!-- ===================== 본문: 좌측 리스트 패널 + 우측 지도 ===================== -->
+  <main class="max-w-6xl mx-auto px-4 sm:px-6 py-5 flex flex-col md:flex-row gap-4">
+
+    <!-- 지도 (모바일: 상단 / 데스크탑: 우측) -->
+    <section class="order-1 md:order-2 flex-1 min-w-0">
+      <div class="relative h-[58vh] md:h-[calc(100vh-230px)] rounded-2xl overflow-hidden border border-line">
+        <div id="map" class="absolute inset-0 bg-tag"></div>
+
+        <!-- 카카오맵 키 미설정 시 안내 오버레이 -->
+        <div id="map-key-notice" class="hidden absolute inset-0 bg-paper/95 flex items-center justify-center p-6 text-center">
+          <div class="max-w-sm">
+            <p class="font-display text-lg mb-2">지도를 표시할 수 없어요</p>
+            <p class="text-sm text-ink/70 leading-relaxed">
+              아래 스크립트의 <span class="font-mono bg-tag px-1 rounded">YOUR_API_KEY</span> 부분을
+              카카오 개발자센터에서 발급받은 JavaScript 키로 교체해주세요.<br/>
+              Web 플랫폼 설정에 <span class="font-mono bg-tag px-1 rounded">http://localhost</span> 또는
+              <span class="font-mono bg-tag px-1 rounded">http://127.0.0.1</span> 등록이 필요해요.
+            </p>
+          </div>
+        </div>
+
+        <!-- 상태 메시지 -->
+        <div id="status-bar" class="absolute top-3 left-3 right-3 z-20 text-xs bg-white/90 border border-line rounded-full px-3 py-1.5 text-ink/70 shadow-sm pointer-events-none">
+          위치 정보를 준비하는 중...
+        </div>
+
+        <!-- 내 위치로 이동 -->
+        <button id="recenter-btn" class="absolute bottom-3 right-3 z-20 bg-white border border-line rounded-full w-11 h-11 flex items-center justify-center shadow-sm hover:border-pharmacy hover:bg-pharmacy-light transition-colors" title="내 위치로 이동" aria-label="내 위치로 이동">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1F2A24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <line x1="12" y1="2" x2="12" y2="5"></line>
+            <line x1="12" y1="19" x2="12" y2="22"></line>
+            <line x1="2" y1="12" x2="5" y2="12"></line>
+            <line x1="19" y1="12" x2="22" y2="12"></line>
+          </svg>
+        </button>
+      </div>
+    </section>
+
+    <!-- 리스트 패널 -->
+    <section class="order-2 md:order-1 w-full md:w-[360px] flex-shrink-0">
+      <div id="sidebar-scroll" class="md:h-[calc(100vh-230px)] md:overflow-y-auto md:pr-1">
+
+        <!-- 필터 (병원/약국/둘 다) -->
+        <div class="flex gap-1.5 bg-tag/70 rounded-full p-1 mb-3">
+          <button data-filter="all" class="pill-btn flex-1 text-xs font-medium rounded-full py-1.5 bg-ink text-paper">둘 다 보기</button>
+          <button data-filter="hospital" class="pill-btn flex-1 text-xs font-medium rounded-full py-1.5 text-ink/60">병원만</button>
+          <button data-filter="pharmacy" class="pill-btn flex-1 text-xs font-medium rounded-full py-1.5 text-ink/60">약국만</button>
+        </div>
+
+        <!-- 정렬 (거리순/후기순) -->
+        <div class="flex items-center justify-between mb-3">
+          <span id="result-count" class="text-xs text-ink/50">검색 중...</span>
+          <div class="flex border border-line rounded-full overflow-hidden text-xs">
+            <button data-sort="distance" class="seg-btn px-3 py-1 bg-ink text-paper">거리순</button>
+            <button data-sort="review" class="seg-btn px-3 py-1 text-ink/60">후기순</button>
+          </div>
+        </div>
+
+        <!-- 결과 리스트 -->
+        <div id="place-list" class="space-y-2 md:max-h-none"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="max-w-6xl mx-auto px-4 sm:px-6 pb-8 text-xs text-ink/40 leading-relaxed">
+    이 화면은 바이브 코딩 프로토타입이에요. 진료과 추천은 키워드 매칭에 의한 참고용 안내이며 의학적 진단이 아니에요.
+    평점·후기 수는 카카오맵 오픈 API가 제공하지 않아 화면 동작 확인용으로 임의 생성한 값이에요.
+  </footer>
+
+<script>
+  /* ============================================================
+   * 카카오맵 JavaScript 키 설정
+   * 1) https://developers.kakao.com 에서 애플리케이션 생성 후 JavaScript 키 발급
+   * 2) [내 애플리케이션 > 플랫폼 > Web] 에 http://localhost, http://127.0.0.1 등록
+   * 3) 아래 'YOUR_API_KEY' 를 발급받은 키로 교체
+   * ============================================================ */
+  const KAKAO_APP_KEY = 'c71d99d5b43350e7c13333b963297539';
+
+  /* ----------------------- 증상 → 진료과 매핑 ----------------------- */
+  const URGENT_RULES = [
+    { keys: ['가슴 통증','가슴이 답답','숨이 안','호흡곤란','의식이 없','쓰러졌','심한 출혈','피를 많이','마비가','경련','심장이 이상'],
+      dept: '응급 상황일 수 있어요', desc: '지금 즉시 119에 신고하거나 가까운 응급실로 이동하세요.' },
+  ];
+  const DEPT_RULES = [
+    { keys: ['두통','머리가 아프','머리 아프','머리아프','지끈','편두통','어지러'], dept: '신경과 · 내과', specialty: ['신경과','신경외과','내과'], desc: '머리 통증이나 어지러움은 신경과 또는 내과에서 먼저 살펴보는 경우가 많아요.' },
+    { keys: ['이빨','치아','치통','사랑니','잇몸','이가','이가 시','이 시','시린 이','시린이','앞니','어금니','이가 아프','이 아프','이빠','이 빠'], dept: '치과', specialty: ['치과'], desc: '치아·잇몸 통증은 치과 진료가 필요해요.' },
+    { keys: ['배가','배 아프','배아프','복통','복부','아랫배','윗배','명치','속이','속 더부룩','체했','소화가','소화불량','구토','설사','메스꺼'], dept: '내과 · 소아청소년과', specialty: ['내과','소아청소년과','소아과'], desc: '복부 통증이나 소화 문제는 내과(아이는 소아청소년과)에서 진료받아보세요.' },
+    { keys: ['눈이','눈 아프','눈아프','시력','눈곱','충혈'], dept: '안과', specialty: ['안과'], desc: '눈 관련 증상은 안과 진료를 추천해요.' },
+    { keys: ['귀가','귀 아프','귀아프','이명','중이염','코막힘','콧물','비염','목이','목 아프','목아프','가래','기침','인후통','감기','열이','열나','미열'], dept: '이비인후과', specialty: ['이비인후과'], desc: '코·귀·목·기침이나 미열 증상은 이비인후과에서 보는 경우가 많아요.' },
+    { keys: ['피부','두드러기','가렵','발진','여드름'], dept: '피부과', specialty: ['피부과'], desc: '피부 트러블이나 가려움은 피부과 진료가 적합해요.' },
+    { keys: ['허리','무릎','관절','삐었','골절','어깨','디스크','발목'], dept: '정형외과', specialty: ['정형외과','재활의학과'], desc: '관절·뼈·근육 통증은 정형외과에서 진료받아보세요.' },
+    { keys: ['우울','불안','잠이 안','잠 안','불면','스트레스','공황','무기력'], dept: '정신건강의학과', specialty: ['정신건강의학과','정신과'], desc: '마음이 힘든 날도 진료의 영역이에요. 정신건강의학과 상담을 가볍게 받아보셔도 좋아요.' },
+    { keys: ['생리','산부인과','임신','자궁'], dept: '산부인과', specialty: ['산부인과'], desc: '여성 건강 관련 증상은 산부인과 진료를 권해요.' },
+    { keys: ['소변','방광','비뇨'], dept: '비뇨의학과', specialty: ['비뇨의학과','비뇨기과'], desc: '배뇨 관련 불편함은 비뇨의학과에서 살펴봐요.' },
+  ];
+  const DEFAULT_RULE = { dept: '가정의학과', specialty: ['가정의학과','내과'], desc: '정확히 어디가 불편한지 조금 더 적어주시면 추천이 더 정확해져요. 우선 가정의학과에서 폭넓게 상담받아보는 것도 방법이에요.' };
+
+  function recommendDept(text) {
+    const lower = (text || '').trim().toLowerCase();
+    if (!lower) return null;
+    for (const r of URGENT_RULES) if (r.keys.some(k => lower.includes(k))) return { ...r, urgent: true };
+    for (const r of DEPT_RULES) if (r.keys.some(k => lower.includes(k))) return { ...r, urgent: false };
+    return { ...DEFAULT_RULE, urgent: false };
+  }
+
+  function renderRecommendation(result) {
+    const box = document.getElementById('recommendation');
+    if (!result) { box.classList.add('shake'); return; }
+    box.classList.remove('hidden');
+
+    if (result.urgent) {
+      box.innerHTML = `
+        <div class="rounded-xl border border-hospital bg-hospital-light px-4 py-3 flex items-center justify-between gap-3">
+          <div>
+            <p class="font-semibold text-hospital">${result.dept}</p>
+            <p class="text-sm text-ink/70 mt-0.5">${result.desc}</p>
+          </div>
+          <a href="tel:119" class="flex-shrink-0 rounded-full bg-hospital text-white text-sm font-medium px-4 py-2">119 전화</a>
+        </div>`;
+      return;
+    }
+
+    box.innerHTML = `
+      <div class="slip max-w-md px-5 pt-5 pb-4 shadow-sm">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <p class="text-[11px] tracking-widest text-ink/40 font-mono uppercase">recommended dept.</p>
+            <p class="font-display text-2xl text-pharmacy mt-1">${result.dept}</p>
+          </div>
+          <div class="slip-stamp text-pharmacy text-[10px] font-bold w-14 h-14 flex items-center justify-center text-center leading-tight flex-shrink-0">처방<br/>추천</div>
+        </div>
+        <p class="text-sm text-ink/70 mt-2">${result.desc}</p>
+        <p class="text-[11px] text-ink/40 mt-2">참고용 안내이며 의학적 진단이 아니에요. 아래 목록을 해당 진료과 병원으로 좁혀드렸어요 — 정확한 진료 가능 여부는 전화로 확인해보세요.</p>
+        <button id="clear-specialty-btn" class="mt-3 text-xs text-pharmacy underline underline-offset-2">전체 병원·약국 다시 보기</button>
+      </div>`;
+    const clearBtn = document.getElementById('clear-specialty-btn');
+    if (clearBtn) clearBtn.addEventListener('click', clearSpecialtyFilter);
+  }
+
+  document.getElementById('symptom-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const text = document.getElementById('symptom-input').value;
+    const result = recommendDept(text);
+    renderRecommendation(result);
+
+    if (result && !result.urgent) {
+      currentSpecialtyKeywords = result.specialty || null;
+      currentFilter = 'hospital';
+      updateFilterButtons('hospital');
+    } else {
+      currentSpecialtyKeywords = null;
+    }
+    renderMarkers();
+    renderList();
+  });
+
+  function clearSpecialtyFilter() {
+    currentSpecialtyKeywords = null;
+    currentFilter = 'all';
+    updateFilterButtons('all');
+    renderMarkers();
+    renderList();
+  }
+
+  function updateFilterButtons(value) {
+    document.querySelectorAll('[data-filter]').forEach(btn => {
+      const active = btn.dataset.filter === value;
+      btn.classList.toggle('bg-ink', active);
+      btn.classList.toggle('text-paper', active);
+      btn.classList.toggle('text-ink/60', !active);
+    });
+  }
+
+  /* ----------------------- HIRA 공식 진료과 데이터 ----------------------- */
+  const HIRA_API_KEY = '507d74f2c763e0046b9a1023a7931e58763a9b1d1c6ffa5985548299360ee6e3';
+  const HIRA_DEPT_MAP = {
+    '01':'내과','02':'신경과','03':'정신건강의학과','04':'외과',
+    '05':'정형외과','06':'신경외과','07':'심장혈관흉부외과','08':'성형외과',
+    '09':'마취통증의학과','10':'산부인과','11':'소아청소년과','12':'안과',
+    '13':'이비인후과','14':'피부과','15':'비뇨의학과','16':'영상의학과',
+    '17':'방사선종양학과','18':'병리과','19':'진단검사의학과','20':'재활의학과',
+    '23':'가정의학과','24':'응급의학과','27':'치과','28':'구강악안면외과',
+    '29':'치과교정과','30':'치주과','31':'치과보존과','32':'치과보철과','33':'소아치과',
+  };
+  const hiraCache = new Map(); // 병원이름 → 진료과 배열
+
+  async function fetchHiraSpecialties(lat, lng) {
+    try {
+      const res = await fetch(`/.netlify/functions/hira-proxy?lat=${lat}&lng=${lng}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const items = data?.response?.body?.items?.item;
+      if (!items) { console.warn('[HIRA] 데이터 없음'); return; }
+      const arr = Array.isArray(items) ? items : [items];
+      arr.forEach(h => {
+        if (!h.yadmNm) return;
+        const codes = h.dgsbjtCd ? String(h.dgsbjtCd).split(',').map(s => s.trim()) : [];
+        const depts = [...new Set(codes.map(c => HIRA_DEPT_MAP[c]).filter(Boolean))];
+        hiraCache.set(h.yadmNm.trim(), depts);
+      });
+      console.log(`[HIRA] ${arr.length}개 병원 로드 완료, 캐시 ${hiraCache.size}개`);
+      if (allPlaces.length > 0) { renderMarkers(); renderList(); }
+    } catch(e) {
+      console.warn('[HIRA] 로드 실패 — 기존 방식으로 동작해요:', e.message);
+    }
+  }
+
+  /* ----------------------- 카카오맵 로드 & 초기화 ----------------------- */
+  let map, ps;
+  let userPosition = null;
+  let allPlaces = [];
+  let markers = [];
+  let currentFilter = 'all';
+  let currentSort = 'distance';
+  let currentSpecialtyKeywords = null;
+
+  function setStatus(msg) {
+    const bar = document.getElementById('status-bar');
+    if (bar) bar.textContent = msg;
+  }
+
+  function loadKakaoSdk() {
+    return new Promise((resolve, reject) => {
+      if (window.kakao && window.kakao.maps) { resolve(); return; }
+      const script = document.createElement('script');
+      script.src = `https://dapi.kakao.com/v2/maps/sdk.js?appkey=${KAKAO_APP_KEY}&autoload=false&libraries=services`;
+      script.onload = () => window.kakao.maps.load(resolve);
+      script.onerror = reject;
+      document.head.appendChild(script);
+    });
+  }
+
+  async function initApp() {
+    try {
+      await loadKakaoSdk();
+      initMap();
+    } catch (e) {
+      document.getElementById('map-key-notice').classList.remove('hidden');
+      setStatus('카카오맵 키가 설정되지 않았어요.');
+    }
+  }
+
+  function initMap() {
+    const container = document.getElementById('map');
+    const defaultCenter = new kakao.maps.LatLng(37.5663, 126.9779); // 기본값: 서울시청
+    map = new kakao.maps.Map(container, { center: defaultCenter, level: 4 });
+    ps = new kakao.maps.services.Places();
+    document.getElementById('recenter-btn').addEventListener('click', () => {
+      const btn = document.getElementById('recenter-btn');
+      btn.classList.add('animate-spin');
+      locateUser();
+      setTimeout(() => btn.classList.remove('animate-spin'), 600);
+    });
+    document.querySelectorAll('[data-filter]').forEach(btn => btn.addEventListener('click', () => setFilter(btn.dataset.filter)));
+    document.querySelectorAll('[data-sort]').forEach(btn => btn.addEventListener('click', () => setSort(btn.dataset.sort)));
+    locateUser();
+  }
+
+  function locateUser() {
+    setStatus('현재 위치를 확인하는 중...');
+    if (!navigator.geolocation) { fallbackLocation(); return; }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const { latitude, longitude } = pos.coords;
+        userPosition = { lat: latitude, lng: longitude };
+        const loc = new kakao.maps.LatLng(latitude, longitude);
+        map.setCenter(loc);
+        map.setLevel(4);
+        placeUserMarker(loc);
+        fetchHiraSpecialties(latitude, longitude); // 백그라운드로 진료과 데이터 로드
+        searchNearby(loc);
+      },
+      () => fallbackLocation(),
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  }
+
+  function fallbackLocation() {
+    setStatus('위치 권한이 없어 서울시청 기준으로 보여드려요.');
+    const loc = map.getCenter();
+    userPosition = { lat: loc.getLat(), lng: loc.getLng() };
+    placeUserMarker(loc);
+    fetchHiraSpecialties(loc.getLat(), loc.getLng());
+    searchNearby(loc);
+  }
+
+  let userOverlay = null;
+  function placeUserMarker(loc) {
+    if (userOverlay) userOverlay.setMap(null);
+    const el = document.createElement('div');
+    el.className = 'me-dot';
+    userOverlay = new kakao.maps.CustomOverlay({ position: loc, content: el, yAnchor: 0.5, zIndex: 50 });
+    userOverlay.setMap(map);
+  }
+
+  function seededRandom(seedStr) {
+    let h = 0;
+    for (let i = 0; i < seedStr.length; i++) h = (h * 31 + seedStr.charCodeAt(i)) >>> 0;
+    return (h % 1000) / 1000;
+  }
+
+  // 이름만으로 진료과를 알 수 없는 병원을 직접 지정해요.
+  // 추가할 병원이 생기면 아래에 '병원이름': ['진료과'] 형식으로 넣으면 돼요.
+  const PLACE_SPECIALTY_OVERRIDE = {
+    '자연미인의원': ['피부과'],
+  };
+
+  const VET_EXCLUDE_KEYWORDS = ['동물병원', '동물의료', '동물메디컬', '수의과', 'animal hospital', '한방병원', '한방의원', '한의원', '한의과'];
+
+  function addPlaces(data, category) {
+    data.forEach(p => {
+      const nameAndCategory = `${p.place_name} ${p.category_name || ''}`;
+      if (VET_EXCLUDE_KEYWORDS.some(kw => nameAndCategory.includes(kw))) return; // 동물병원 제외
+      allPlaces.push({
+        id: p.id,
+        name: p.place_name,
+        category,
+        categoryName: p.category_name || '',
+        address: p.road_address_name || p.address_name,
+        phone: p.phone,
+        placeUrl: p.place_url || '',
+        lat: parseFloat(p.y),
+        lng: parseFloat(p.x),
+        distance: parseInt(p.distance || '0', 10),
+      });
+    });
+  }
+
+  function searchNearby(centerLatLng) {
+    setStatus('주변 병원·약국을 찾는 중...');
+    clearMarkers();
+    allPlaces = [];
+    let pending = 2;
+    const errors = [];
+    const opts = { location: centerLatLng, radius: 2000, sort: kakao.maps.services.SortBy.DISTANCE };
+
+    function fetchAllPages(categoryCode, category, onDone) {
+      let page = 1;
+
+      function fetchPage() {
+        ps.categorySearch(categoryCode, (data, status, pagination) => {
+          console.log(`[${category} 검색] page:${page} status:${status} count:${data ? data.length : 0}`);
+          if (status === kakao.maps.services.Status.OK) {
+            addPlaces(data, category);
+            if (pagination && pagination.hasNextPage) {
+              page++;
+              pagination.nextPage();
+            } else {
+              onDone(null);
+            }
+          } else {
+            onDone(status);
+          }
+        }, { ...opts, page });
+      }
+      fetchPage();
+    }
+
+    fetchAllPages('HP8', 'hospital', (err) => {
+      if (err) errors.push(`병원:${err}`);
+      finishOne();
+    });
+
+    fetchAllPages('PM9', 'pharmacy', (err) => {
+      if (err) errors.push(`약국:${err}`);
+      finishOne();
+    });
+
+    function finishOne() {
+      pending -= 1;
+      if (pending === 0) {
+        if (allPlaces.length === 0 && errors.length > 0) {
+          setStatus(`검색 실패 (${errors.join(', ')}) — 콘솔(F12)에서 자세한 에러를 확인하세요.`);
+        } else if (allPlaces.length === 0) {
+          setStatus('반경 2km 안에 검색 결과가 없어요.');
+        } else {
+          setStatus(`반경 2km 안에서 ${allPlaces.length}곳을 찾았어요.`);
+        }
+        renderMarkers();
+        renderList();
+      }
+    }
+  }
+
+  function markerImage(category) {
+    const color = category === 'hospital' ? '#D9512F' : '#2F6F4E';
+    const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='28' height='38'><path d='M14 0C6.3 0 0 6.3 0 14c0 10.5 14 24 14 24s14-13.5 14-24C28 6.3 21.7 0 14 0z' fill='${color}'/><circle cx='14' cy='14' r='6.5' fill='white'/></svg>`;
+    return new kakao.maps.MarkerImage('data:image/svg+xml;base64,' + btoa(svg), new kakao.maps.Size(28, 38), { offset: new kakao.maps.Point(14, 38) });
+  }
+
+  function clearMarkers() { markers.forEach(m => m.setMap(null)); markers = []; }
+
+  const ALL_SPECIALTY_TAGS = [
+    '내과','외과','정형외과','신경과','신경외과','이비인후과','피부과',
+    '비뇨의학과','비뇨기과','안과','치과','한의원','산부인과',
+    '정신건강의학과','정신과','소아청소년과','소아과','가정의학과',
+    '성형외과','마취통증의학과','재활의학과','영상의학과','진단검사의학과',
+  ];
+  function detectSpecialtyTags(text) {
+    return ALL_SPECIALTY_TAGS.filter(tag => text.includes(tag));
+  }
+  // 카카오 분류 경로(예: "의료,건강 > 병원 > 정형외과")의 마지막 항목만 진료과로 신뢰해요.
+  // 가게 이름 전체를 훑으면 "OO정형외과내과의원"처럼 여러 과가 섞인 이름 때문에 오판할 수 있어요.
+  function leafCategory(categoryName) {
+    if (!categoryName) return '';
+    const parts = categoryName.split('>').map(s => s.trim());
+    return parts[parts.length - 1] || '';
+  }
+
+  function getFiltered() {
+    let arr = allPlaces.filter(p => currentFilter === 'all' || p.category === currentFilter);
+    if (currentSpecialtyKeywords && currentSpecialtyKeywords.length > 0) {
+      arr = arr.filter(p => {
+        if (p.category !== 'hospital') return false;
+
+        // 예외 목록에 등록된 병원이면 그 진료과를 우선 적용해요.
+        const override = PLACE_SPECIALTY_OVERRIDE[p.name];
+        if (override) {
+          return override.some(tag => currentSpecialtyKeywords.includes(tag));
+        }
+
+        // HIRA 공식 데이터: 이름으로 정확한 진료과 확인
+        const hiraDepts = hiraCache.get(p.name);
+        if (hiraDepts !== undefined) {
+          if (hiraDepts.length === 0) return true; // 진료과 정보 없는 병원 → 후보 유지
+          return hiraDepts.some(tag => currentSpecialtyKeywords.includes(tag));
+        }
+
+        // 폴백: 분류명 + 상호명 기반 로직 (HIRA 미매칭 병원)
+        const allDetectedTags = [...new Set([
+          ...detectSpecialtyTags(p.categoryName),
+          ...detectSpecialtyTags(p.name),
+        ])];
+        if (allDetectedTags.length === 0) return true;
+        return allDetectedTags.some(tag => currentSpecialtyKeywords.includes(tag));
+      });
+    }
+    arr = arr.slice().sort((a, b) => {
+      if (currentSort === 'distance') return a.distance - b.distance;
+      const ra = a.firebaseRating || 0, rb = b.firebaseRating || 0;
+      const ca = a.firebaseCount || 0, cb = b.firebaseCount || 0;
+      if (rb !== ra) return rb - ra;
+      return cb - ca;
+    });
+    return arr;
+  }
+
+  function renderMarkers() {
+    clearMarkers();
+    getFiltered().forEach(p => {
+      const marker = new kakao.maps.Marker({
+        position: new kakao.maps.LatLng(p.lat, p.lng),
+        map,
+        image: markerImage(p.category),
+        title: p.name,
+      });
+      kakao.maps.event.addListener(marker, 'click', () => openDrawer(p.id));
+      markers.push(marker);
+    });
+  }
+
+  function focusPlace(id) {
+    const p = allPlaces.find(x => x.id === id);
+    if (!p) return;
+    map.panTo(new kakao.maps.LatLng(p.lat, p.lng));
+    document.querySelectorAll('[data-place-card]').forEach(el => {
+      el.classList.toggle('card-active', el.dataset.placeCard === id);
+    });
+    const card = document.querySelector(`[data-place-card="${id}"]`);
+    if (card) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function formatDistance(m) { return m < 1000 ? `${m}m` : `${(m / 1000).toFixed(1)}km`; }
+
+  function renderList() {
+    const list = document.getElementById('place-list');
+    const filtered = getFiltered();
+    document.getElementById('result-count').textContent = `${filtered.length}곳`;
+
+    if (filtered.length === 0) {
+      list.innerHTML = `<p class="text-sm text-ink/40 text-center py-10">검색 결과가 없어요.</p>`;
+      return;
+    }
+
+    list.innerHTML = filtered.map(p => {
+      const isHospital = p.category === 'hospital';
+      const tagClass = isHospital ? 'bg-hospital-light text-hospital' : 'bg-pharmacy-light text-pharmacy';
+      const tagLabel = isHospital ? '병원' : '약국';
+      return `
+        <button data-place-card="${p.id}" onclick="openDrawer('${p.id}')"
+          class="w-full text-left border border-line rounded-xl px-3.5 py-3 bg-white hover:border-pharmacy/60 transition-colors">
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="flex items-center gap-2">
+                <span class="text-[11px] px-1.5 py-0.5 rounded ${tagClass} font-medium flex-shrink-0">${tagLabel}</span>
+                <p class="text-sm font-medium text-ink truncate">${p.name}</p>
+              </div>
+              <p class="text-xs text-ink/45 mt-1 truncate">${p.address || ''}</p>
+            </div>
+            <div class="text-right flex-shrink-0">
+              <p class="font-mono text-xs text-ink/70">${formatDistance(p.distance)}</p>
+            </div>
+          </div>
+        </button>`;
+    }).join('');
+  }
+
+  function setFilter(value) {
+    currentFilter = value;
+    currentSpecialtyKeywords = null;
+    updateFilterButtons(value);
+    renderMarkers();
+    renderList();
+  }
+
+  function setSort(value) {
+    currentSort = value;
+    document.querySelectorAll('[data-sort]').forEach(btn => {
+      const active = btn.dataset.sort === value;
+      btn.classList.toggle('bg-ink', active);
+      btn.classList.toggle('text-paper', active);
+      btn.classList.toggle('text-ink/60', !active);
+    });
+    renderList();
+  }
+
+  initApp();
+</script>
+
+<!-- ===================== 리뷰 드로어 ===================== -->
+<div id="review-drawer" class="fixed inset-0 z-50 hidden">
+  <div id="drawer-backdrop" class="absolute inset-0 bg-ink/30" onclick="closeDrawer()"></div>
+  <div class="absolute bottom-0 left-0 right-0 md:right-auto md:top-0 md:w-[420px] bg-paper flex flex-col max-h-[90vh] md:max-h-none rounded-t-2xl md:rounded-none shadow-2xl overflow-hidden">
+    <!-- 핸들 (모바일) -->
+    <div class="md:hidden flex justify-center pt-3 pb-1 flex-shrink-0">
+      <div class="w-10 h-1 bg-line rounded-full"></div>
+    </div>
+    <!-- 헤더 -->
+    <div class="flex items-start justify-between px-5 pt-4 pb-3 border-b border-line flex-shrink-0">
+      <div class="min-w-0 pr-3">
+        <p id="drawer-tag" class="text-[11px] font-medium mb-1"></p>
+        <h2 id="drawer-name" class="font-display text-xl text-ink leading-snug"></h2>
+        <p id="drawer-address" class="text-xs text-ink/50 mt-1"></p>
+      </div>
+      <button onclick="closeDrawer()" class="flex-shrink-0 w-8 h-8 flex items-center justify-center rounded-full hover:bg-tag transition-colors text-ink/50 text-lg">✕</button>
+    </div>
+    <!-- 액션 버튼 -->
+    <div class="px-5 py-3 border-b border-line flex gap-2 flex-shrink-0">
+      <a id="drawer-phone-btn" href="#" class="hidden text-xs bg-pharmacy-light text-pharmacy font-medium px-3 py-1.5 rounded-full">📞 전화</a>
+      <a id="drawer-kakao-btn" href="#" target="_blank" rel="noopener" class="text-xs bg-ink text-paper font-medium px-3 py-1.5 rounded-full">카카오맵에서 보기 →</a>
+    </div>
+    <!-- 스크롤 영역 -->
+    <div class="overflow-y-auto flex-1 px-5 py-4 space-y-5">
+      <!-- 리뷰 요약 -->
+      <div id="drawer-summary" class="hidden flex items-center gap-3">
+        <span id="drawer-rating" class="font-mono text-3xl font-semibold text-ink"></span>
+        <div>
+          <div id="drawer-stars" class="text-base text-yellow-400"></div>
+          <p id="drawer-review-count" class="text-xs text-ink/50 mt-0.5"></p>
+        </div>
+      </div>
+      <!-- 리뷰 작성 폼 -->
+      <div class="bg-white border border-line rounded-xl p-4">
+        <p class="text-sm font-medium text-ink mb-3">리뷰 남기기</p>
+        <!-- 별점 선택 -->
+        <div id="star-selector" class="flex gap-1 mb-3">
+          <button data-star="1" onclick="selectStar(1)" class="star-btn text-2xl text-line transition-colors">★</button>
+          <button data-star="2" onclick="selectStar(2)" class="star-btn text-2xl text-line transition-colors">★</button>
+          <button data-star="3" onclick="selectStar(3)" class="star-btn text-2xl text-line transition-colors">★</button>
+          <button data-star="4" onclick="selectStar(4)" class="star-btn text-2xl text-line transition-colors">★</button>
+          <button data-star="5" onclick="selectStar(5)" class="star-btn text-2xl text-line transition-colors">★</button>
+        </div>
+        <textarea id="review-text" rows="3" placeholder="이 병원/약국에 대한 경험을 남겨주세요."
+          class="w-full text-sm border border-line rounded-lg px-3 py-2 resize-none outline-none focus:border-pharmacy focus:ring-1 focus:ring-pharmacy/20 bg-paper placeholder:text-ink/30"></textarea>
+        <button onclick="submitReview()" class="mt-2 w-full bg-ink text-paper text-sm font-medium py-2 rounded-lg hover:bg-pharmacy transition-colors">등록</button>
+        <p id="review-msg" class="text-xs text-center mt-2 hidden"></p>
+      </div>
+      <!-- 리뷰 목록 -->
+      <div id="drawer-reviews" class="space-y-3">
+        <p class="text-sm text-ink/40 text-center py-4">리뷰를 불러오는 중...</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  let currentDrawerPlaceId = null;
+  let selectedStar = 0;
+  let activeReviewListener = null;
+
+  function selectStar(n) {
+    selectedStar = n;
+    document.querySelectorAll('.star-btn').forEach(btn => {
+      btn.classList.toggle('text-yellow-400', parseInt(btn.dataset.star) <= n);
+      btn.classList.toggle('text-line', parseInt(btn.dataset.star) > n);
+    });
+  }
+
+  function openDrawer(id) {
+    const p = allPlaces.find(x => x.id === id);
+    if (!p) return;
+    currentDrawerPlaceId = id;
+    selectedStar = 0;
+
+    // 헤더 채우기
+    const isHospital = p.category === 'hospital';
+    document.getElementById('drawer-tag').className = `text-[11px] font-medium mb-1 ${isHospital ? 'text-hospital' : 'text-pharmacy'}`;
+    document.getElementById('drawer-tag').textContent = isHospital ? '🏥 병원' : '💊 약국';
+    document.getElementById('drawer-name').textContent = p.name;
+    document.getElementById('drawer-address').textContent = p.address || '';
+
+    // 전화·카카오맵 버튼
+    const phoneBtn = document.getElementById('drawer-phone-btn');
+    if (p.phone) { phoneBtn.href = `tel:${p.phone}`; phoneBtn.classList.remove('hidden'); }
+    else { phoneBtn.classList.add('hidden'); }
+    document.getElementById('drawer-kakao-btn').href =
+      p.placeUrl || `https://map.kakao.com/link/search/${encodeURIComponent(p.name)}`;
+
+    // 별점 초기화
+    selectStar(0);
+    document.getElementById('review-text').value = '';
+    const msg = document.getElementById('review-msg');
+    msg.classList.add('hidden'); msg.textContent = '';
+    document.getElementById('drawer-summary').classList.add('hidden');
+    document.getElementById('drawer-reviews').innerHTML =
+      '<p class="text-sm text-ink/40 text-center py-4">리뷰를 불러오는 중...</p>';
+
+    document.getElementById('review-drawer').classList.remove('hidden');
+    focusPlace(id);
+
+    // Firebase 리뷰 실시간 구독
+    if (activeReviewListener) activeReviewListener();
+    if (!firebaseDb) {
+      document.getElementById('drawer-reviews').innerHTML =
+        '<p class="text-xs text-ink/40 text-center py-4">Firebase 설정 후 리뷰를 사용할 수 있어요.</p>';
+      return;
+    }
+    const ref = firebaseDb.ref(`reviews/${id}`);
+    const handler = ref.on('value', snapshot => {
+      const reviews = [];
+      snapshot.forEach(child => reviews.push({ ...child.val(), key: child.key }));
+      renderReviews(reviews, id);
+    });
+    activeReviewListener = () => ref.off('value', handler);
+  }
+
+  function renderReviews(reviews, placeId) {
+    const list = document.getElementById('drawer-reviews');
+    const summary = document.getElementById('drawer-summary');
+
+    if (reviews.length === 0) {
+      summary.classList.add('hidden');
+      list.innerHTML = '<p class="text-sm text-ink/40 text-center py-4">아직 리뷰가 없어요. 첫 번째 리뷰를 남겨보세요!</p>';
+
+      // firebaseRating, firebaseCount 초기화
+      const place = allPlaces.find(x => x.id === placeId);
+      if (place) { place.firebaseRating = 0; place.firebaseCount = 0; }
+      return;
+    }
+
+    const avg = reviews.reduce((s, r) => s + r.stars, 0) / reviews.length;
+    const rounded = Math.round(avg * 10) / 10;
+
+    // 요약 업데이트
+    summary.classList.remove('hidden');
+    document.getElementById('drawer-rating').textContent = rounded.toFixed(1);
+    document.getElementById('drawer-stars').textContent =
+      '★'.repeat(Math.round(avg)) + '☆'.repeat(5 - Math.round(avg));
+    document.getElementById('drawer-review-count').textContent = `리뷰 ${reviews.length}개`;
+
+    // 카드 평점 업데이트
+    const place = allPlaces.find(x => x.id === placeId);
+    if (place) { place.firebaseRating = rounded; place.firebaseCount = reviews.length; }
+
+    list.innerHTML = [...reviews].reverse().map(r => `
+      <div class="bg-white border border-line rounded-xl px-4 py-3">
+        <div class="text-yellow-400 text-sm mb-1">${'★'.repeat(r.stars)}${'☆'.repeat(5 - r.stars)}</div>
+        <p class="text-sm text-ink/80 leading-relaxed">${escapeHtml(r.text)}</p>
+        <p class="text-xs text-ink/30 mt-2">${formatTime(r.timestamp)}</p>
+      </div>
+    `).join('');
+  }
+
+  function submitReview() {
+    if (!firebaseDb) { showMsg('Firebase 설정이 필요해요.', 'error'); return; }
+    if (selectedStar === 0) { showMsg('별점을 선택해주세요.', 'error'); return; }
+    const text = document.getElementById('review-text').value.trim();
+    if (!text) { showMsg('리뷰 내용을 입력해주세요.', 'error'); return; }
+    if (text.length > 300) { showMsg('300자 이내로 작성해주세요.', 'error'); return; }
+
+    firebaseDb.ref(`reviews/${currentDrawerPlaceId}`).push({
+      stars: selectedStar,
+      text,
+      timestamp: Date.now(),
+    }).then(() => {
+      document.getElementById('review-text').value = '';
+      selectStar(0);
+      showMsg('리뷰가 등록됐어요!', 'success');
+    }).catch(() => showMsg('등록에 실패했어요. 다시 시도해주세요.', 'error'));
+  }
+
+  function showMsg(text, type) {
+    const el = document.getElementById('review-msg');
+    el.textContent = text;
+    el.className = `text-xs text-center mt-2 ${type === 'error' ? 'text-hospital' : 'text-pharmacy'}`;
+    el.classList.remove('hidden');
+    setTimeout(() => el.classList.add('hidden'), 3000);
+  }
+
+  function escapeHtml(str) {
+    return str.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+
+  function formatTime(ts) {
+    if (!ts) return '';
+    const d = new Date(ts);
+    return `${d.getFullYear()}.${String(d.getMonth()+1).padStart(2,'0')}.${String(d.getDate()).padStart(2,'0')}`;
+  }
+
+  function closeDrawer() {
+    if (activeReviewListener) { activeReviewListener(); activeReviewListener = null; }
+    document.getElementById('review-drawer').classList.add('hidden');
+  }
+</script>
+
+</body>
+</html>

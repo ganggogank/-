@@ -11,7 +11,7 @@ exports.handler = async function(event) {
   const apiUrl = `https://apis.data.go.kr/B551182/hospInfoServicev2/getHospBasisList?ServiceKey=${HIRA_API_KEY}&xPos=${lng}&yPos=${lat}&radius=2000&numOfRows=100&pageNo=1&_type=json`;
 
   return new Promise((resolve) => {
-    https.get(apiUrl, (res) => {
+    const req = https.get(apiUrl, (res) => {
       let data = '';
       res.on('data', chunk => data += chunk);
       res.on('end', () => {
@@ -24,7 +24,18 @@ exports.handler = async function(event) {
           body: data,
         });
       });
-    }).on('error', (e) => {
+    });
+
+    req.setTimeout(8000, () => {
+      req.destroy();
+      resolve({
+        statusCode: 504,
+        headers: { 'Access-Control-Allow-Origin': '*' },
+        body: JSON.stringify({ error: 'HIRA API 응답 시간 초과' }),
+      });
+    });
+
+    req.on('error', (e) => {
       resolve({
         statusCode: 500,
         headers: { 'Access-Control-Allow-Origin': '*' },

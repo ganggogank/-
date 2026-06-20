@@ -312,40 +312,6 @@
     });
   }
 
-  /* ----------------------- HIRA 공식 진료과 데이터 ----------------------- */
-  const HIRA_API_KEY = '507d74f2c763e0046b9a1023a7931e58763a9b1d1c6ffa5985548299360ee6e3';
-  const HIRA_DEPT_MAP = {
-    '01':'내과','02':'신경과','03':'정신건강의학과','04':'외과',
-    '05':'정형외과','06':'신경외과','07':'심장혈관흉부외과','08':'성형외과',
-    '09':'마취통증의학과','10':'산부인과','11':'소아청소년과','12':'안과',
-    '13':'이비인후과','14':'피부과','15':'비뇨의학과','16':'영상의학과',
-    '17':'방사선종양학과','18':'병리과','19':'진단검사의학과','20':'재활의학과',
-    '23':'가정의학과','24':'응급의학과','27':'치과','28':'구강악안면외과',
-    '29':'치과교정과','30':'치주과','31':'치과보존과','32':'치과보철과','33':'소아치과',
-  };
-  const hiraCache = new Map(); // 병원이름 → 진료과 배열
-
-  async function fetchHiraSpecialties(lat, lng) {
-    try {
-      const res = await fetch(`/.netlify/functions/hira-proxy?lat=${lat}&lng=${lng}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      const items = data?.response?.body?.items?.item;
-      if (!items) { console.warn('[HIRA] 데이터 없음'); return; }
-      const arr = Array.isArray(items) ? items : [items];
-      arr.forEach(h => {
-        if (!h.yadmNm) return;
-        const codes = h.dgsbjtCd ? String(h.dgsbjtCd).split(',').map(s => s.trim()) : [];
-        const depts = [...new Set(codes.map(c => HIRA_DEPT_MAP[c]).filter(Boolean))];
-        hiraCache.set(h.yadmNm.trim(), depts);
-      });
-      console.log(`[HIRA] ${arr.length}개 병원 로드 완료, 캐시 ${hiraCache.size}개`);
-      if (allPlaces.length > 0) { renderMarkers(); renderList(); }
-    } catch(e) {
-      console.warn('[HIRA] 로드 실패 — 기존 방식으로 동작해요:', e.message);
-    }
-  }
-
   /* ----------------------- 카카오맵 로드 & 초기화 ----------------------- */
   let map, ps;
   let userPosition = null;
@@ -408,7 +374,6 @@
         map.setCenter(loc);
         map.setLevel(4);
         placeUserMarker(loc);
-        fetchHiraSpecialties(latitude, longitude); // 백그라운드로 진료과 데이터 로드
         searchNearby(loc);
       },
       () => fallbackLocation(),
@@ -421,7 +386,6 @@
     const loc = map.getCenter();
     userPosition = { lat: loc.getLat(), lng: loc.getLng() };
     placeUserMarker(loc);
-    fetchHiraSpecialties(loc.getLat(), loc.getLng());
     searchNearby(loc);
   }
 
@@ -560,14 +524,7 @@
           return override.some(tag => currentSpecialtyKeywords.includes(tag));
         }
 
-        // HIRA 공식 데이터: 이름으로 정확한 진료과 확인
-        const hiraDepts = hiraCache.get(p.name);
-        if (hiraDepts !== undefined) {
-          if (hiraDepts.length === 0) return true; // 진료과 정보 없는 병원 → 후보 유지
-          return hiraDepts.some(tag => currentSpecialtyKeywords.includes(tag));
-        }
-
-        // 폴백: 분류명 + 상호명 기반 로직 (HIRA 미매칭 병원)
+        // 분류명 + 상호명 양쪽에서 진료과 태그를 감지해요.
         const allDetectedTags = [...new Set([
           ...detectSpecialtyTags(p.categoryName),
           ...detectSpecialtyTags(p.name),

@@ -339,6 +339,32 @@
   let currentSort = 'distance';
   let currentSpecialtyKeywords = null;
 
+  // Firebase에서 미리 가져온 병원별 평점 캐시 (placeId → { rating, count })
+  const firebaseRatingCache = new Map();
+
+  function loadAllFirebaseRatings() {
+    if (!firebaseDb) return;
+    firebaseDb.ref('reviews').on('value', snapshot => {
+      firebaseRatingCache.clear();
+      snapshot.forEach(placeSnap => {
+        const placeId = placeSnap.key;
+        let total = 0, count = 0;
+        placeSnap.forEach(review => {
+          total += review.val().stars || 0;
+          count++;
+        });
+        if (count > 0) {
+          firebaseRatingCache.set(placeId, {
+            rating: Math.round((total / count) * 10) / 10,
+            count,
+          });
+        }
+      });
+      // 리뷰 데이터 갱신 시 후기순이면 리스트 다시 그리기
+      if (currentSort === 'review') renderList();
+    });
+  }
+
   function setStatus(msg) {
     const bar = document.getElementById('status-bar');
     if (bar) bar.textContent = msg;
@@ -357,6 +383,7 @@
 
   async function initApp() {
     try {
+      loadAllFirebaseRatings();
       await loadKakaoSdk();
       initMap();
     } catch (e) {
@@ -553,10 +580,14 @@
     }
     arr = arr.slice().sort((a, b) => {
       if (currentSort === 'distance') return a.distance - b.distance;
-      const ra = a.firebaseRating || 0, rb = b.firebaseRating || 0;
-      const ca = a.firebaseCount || 0, cb = b.firebaseCount || 0;
-      if (rb !== ra) return rb - ra;
-      return cb - ca;
+      const ra = firebaseRatingCache.get(a.id);
+      const rb = firebaseRatingCache.get(b.id);
+      const ratingA = ra ? ra.rating : 0;
+      const ratingB = rb ? rb.rating : 0;
+      const countA  = ra ? ra.count  : 0;
+      const countB  = rb ? rb.count  : 0;
+      if (ratingB !== ratingA) return ratingB - ratingA;
+      return countB - countA;
     });
     return arr;
   }
@@ -602,6 +633,10 @@
       const isHospital = p.category === 'hospital';
       const tagClass = isHospital ? 'bg-hospital-light text-hospital' : 'bg-pharmacy-light text-pharmacy';
       const tagLabel = isHospital ? '병원' : '약국';
+      const fbRating = firebaseRatingCache.get(p.id);
+      const ratingHtml = fbRating
+        ? `<p class="font-mono text-xs text-ink/50 mt-0.5">★ ${fbRating.rating} (${fbRating.count})</p>`
+        : '';
       return `
         <button data-place-card="${p.id}" onclick="openDrawer('${p.id}')"
           class="w-full text-left border border-line rounded-xl px-3.5 py-3 bg-white hover:border-pharmacy/60 transition-colors">
@@ -615,6 +650,7 @@
             </div>
             <div class="text-right flex-shrink-0">
               <p class="font-mono text-xs text-ink/70">${formatDistance(p.distance)}</p>
+              ${ratingHtml}
             </div>
           </div>
         </button>`;
